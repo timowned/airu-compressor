@@ -22,7 +22,7 @@ struct FormatSelector: View {
         Button { isPresented.toggle() } label: {
             HStack(spacing: compact ? 5 : 8) {
                 HStack(spacing: 6) {
-                    Text(value.label).font(AiruStyle.text(compact ? 11 : 13, .medium))
+                    Text(resizeModel?.settingsAreVideo == true ? (resizeModel?.videoContainer.label ?? "MP4") : value.label).font(AiruStyle.text(compact ? 11 : 13, .medium))
                     if !compact { Text(profile.rawValue).font(AiruStyle.text(13, .light)).foregroundStyle(.white.opacity(0.5)) }
                 }.fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "chevron.down").font(.system(size: compact ? 8 : 11, weight: .bold))
@@ -45,11 +45,13 @@ struct FormatSelector: View {
             hovering = $0
             if !$0 { arrowHovered = false }
         }
-        .accessibilityLabel(caption ?? "Output format").accessibilityValue("\(value.label), \(profile.rawValue)")
+        .accessibilityLabel(caption ?? "Output format").accessibilityValue("\(resizeModel?.settingsAreVideo == true ? (resizeModel?.videoContainer.label ?? "MP4") : value.label), \(profile.rawValue)")
         .background(FormatMenuAnchor(isPresented: $isPresented, value: value, profile: profile, resizeModel: resizeModel, jpegAllowed: jpegAllowed, select: select, selectProfile: selectProfile))
         .clipShape(RoundedRectangle(cornerRadius: compact ? 7 : 10))
         .onChange(of: isPresented) { _, presented in onPresentationChange?(presented) }
-        .contextMenu { Button("Use Auto format") { select(.auto) } }
+        .contextMenu {
+            if resizeModel?.settingsAreVideo != true { Button("Use Auto format") { select(.auto) } }
+        }
     }
 }
 
@@ -81,7 +83,23 @@ struct FormatMenuContent: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let model = state.resizeModel { ResizeControls(model: model, alignmentPresented: $alignmentPresented) }
+            if let model = state.resizeModel {
+                if model.settingsAreVideo { VideoSettings(model: model) }
+                else { ResizeControls(model: model, alignmentPresented: $alignmentPresented) }
+            }
+            if let model = state.resizeModel, model.settingsAreVideo {
+                VStack(alignment: .leading, spacing: 12) {
+                    sectionLabel("Format", opacity: 0.7)
+                    HStack(spacing: 2) {
+                        ForEach(VideoContainer.allCases, id: \.self) { container in
+                            choice(container.label, selected: model.videoContainer == container, group: "video-container") {
+                                withAnimation(selectionAnimation) { model.setVideoContainer(container) }
+                            }
+                        }
+                    }
+                    .padding(2).background(Color(white: 24/255), in: RoundedRectangle(cornerRadius: 8))
+                }
+            } else {
             VStack(alignment: .leading, spacing: 12) {
                 sectionLabel("Format", opacity: 0.7)
                 HStack(spacing: 0) {
@@ -104,6 +122,7 @@ struct FormatMenuContent: View {
                 }
                 .background(Color(white: 24/255), in: RoundedRectangle(cornerRadius: 8))
             }
+            }
             VStack(alignment: .leading, spacing: 12) {
                 sectionLabel("Mode", opacity: 0.8)
                 HStack(spacing: 2) {
@@ -112,7 +131,7 @@ struct FormatMenuContent: View {
                             withAnimation(selectionAnimation) { state.profile = profile }
                             state.selectProfile(profile)
                         }
-                        .help("SSIMULACRA2 target \(Int(profile.minimumScore))")
+                        .help(state.resizeModel?.settingsAreVideo == true ? (profile == .airy ? "HandBrake Fast" : "HandBrake Very Fast") : "SSIMULACRA2 target \(Int(profile.minimumScore))")
                     }
                 }
                 .padding(2)

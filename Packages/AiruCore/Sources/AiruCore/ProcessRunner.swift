@@ -53,7 +53,7 @@ private final class ProcessCancellation: @unchecked Sendable {
 
 public struct ProcessRunner: Sendable {
     public init() {}
-    public func run(executable: URL, arguments: [String], timeout: Double) async throws -> ProcessOutput {
+    public func run(executable: URL, arguments: [String], timeout: Double, onOutput: (@Sendable (String) async -> Void)? = nil) async throws -> ProcessOutput {
         try Task.checkCancellation()
         guard timeout > 0 else { throw AiruError("timeout", "Optimization time limit exceeded") }
         let work = Files.fm.temporaryDirectory.appendingPathComponent("airu-process-\(UUID())", isDirectory: true)
@@ -74,10 +74,15 @@ public struct ProcessRunner: Sendable {
         return try await withTaskCancellationHandler {
             try cancellation.launch(process)
             let deadline = Date().addingTimeInterval(timeout)
+            let liveOutput = try FileHandle(forReadingFrom: stdoutURL)
+            defer { try? liveOutput.close() }
             do {
                 while process.isRunning {
                     try Task.checkCancellation()
                     if Date() >= deadline { throw AiruError("timeout", "\(executable.lastPathComponent) exceeded its time limit") }
+                    if let onOutput, let data = try liveOutput.read(upToCount: 65536), !data.isEmpty {
+                        await onOutput(String(decoding: data, as: UTF8.self))
+                    }
                     try await Task.sleep(for: .milliseconds(25))
                 }
                 try Task.checkCancellation()

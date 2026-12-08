@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix="airu-agent-") as temp:
     check(not cache.exists(), "Discovery created a cache")
     check(contract["transport"] == "ndjson" and contract["modeScoreDefaults"]["superlight"] == 80, "Wrong discovery defaults")
     commands = {command["name"]: command for command in contract["commands"]}
-    check(set(commands) == {"help", "capabilities", "doctor", "analyze", "prepare", "optimize", "batch", "export"}, "Incomplete discovery")
+    check(set(commands) == {"help", "capabilities", "doctor", "analyze", "prepare", "optimize", "batch", "export", "video-analyze", "video-prepare", "video-export"}, "Incomplete discovery")
     check(commands["prepare"]["maximumFiles"] == 1 and "--key" in commands["export"]["requiredOptions"], "Missing argument contract")
     check(contract["defaultOptimizationOptions"]["minimumScore"] == 90, "Changed default quality")
     check("--request-id" in contract["globalOptions"], "Missing correlation discovery")
@@ -61,6 +61,10 @@ with tempfile.TemporaryDirectory(prefix="airu-agent-") as temp:
 
     # Agent mistakes must fail before tool discovery or destination/cache writes.
     invalid = [
+        ["video-prepare", "missing.mov", "--fps", "0"],
+        ["video-prepare", "missing.mov", "--fps", "nan"],
+        ["video-prepare", "missing.mov", "--upscale", "2"],
+        ["video-export"],
         ["unknown"], ["prepare"], ["prepare", "one.png", "two.png"],
         ["export", "--key", "a" * 64, "unexpected.png"],
         ["prepare", "missing.png", "--destination", destination],

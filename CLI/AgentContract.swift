@@ -14,6 +14,12 @@ struct CommandContract: Codable, Sendable {
 
     static let processingOptions = ["--upscale", "--alignment", "--scale", "--width", "--height", "--format", "--mode", "--score", "--candidates", "--timeout", "--threads"]
     static let all: [Self] = [
+        .init(name: "video-analyze", summary: "Read video metadata without encoding", minimumFiles: 1, maximumFiles: 1,
+              options: [], requiredOptions: [], terminalEvents: ["analysis"], writes: []),
+        .init(name: "video-prepare", summary: "HandBrake H.264: Airy Fast; Superlight Very Fast; MP4/MKV H.264, WebM AV1; never exports a larger video; original fallback only without FPS override", minimumFiles: 1, maximumFiles: 1,
+              options: ["--mode", "--fps", "--container"], requiredOptions: [], terminalEvents: ["ready"], writes: ["cache", "temporary workspace"]),
+        .init(name: "video-export", summary: "Validate and export cached MP4 without overwriting", minimumFiles: 0, maximumFiles: 0,
+              options: ["--key", "--destination"], requiredOptions: ["--key"], terminalEvents: ["exported"], writes: ["destination"]),
         .init(name: "capabilities", summary: "Discover commands without tools or image access", minimumFiles: 0, maximumFiles: 0,
               options: [], requiredOptions: [], terminalEvents: ["capabilities"], writes: []),
         .init(name: "analyze", summary: "Validate image contents and read metadata; no compression", minimumFiles: 1, maximumFiles: nil,
@@ -54,9 +60,11 @@ struct AgentCapabilities: Encodable, Sendable {
     let pngModes = PNGCompressionMode.allCases.map(\.rawValue)
     let defaultOptimizationOptions = OptimizationOptions()
     let modeScoreDefaults = ["airy": 90, "superlight": 80]
-    let qualityMetric = "SSIMULACRA2"
+    let qualityMetric = "SSIMULACRA2 (images only); video uses HandBrake constant-quality RF settings"
     let exitCodes = ["0": "success", "1": "usage, processing, or export failure; a batch can partially succeed", "130": "cancelled"]
     let options: [OptionContract] = [
+        .init(name: "--container", valueType: "enum", allowedValues: VideoContainer.allCases.map(\.rawValue), defaultValue: "mp4", summary: "Video container: MP4, MKV or WebM; WebM uses AV1/Opus Fast or Very Fast presets"),
+        .init(name: "--fps", valueType: "number", minimum: 1, maximum: 120, summary: "Video FPS; omitted preserves source timing"),
         .init(name: "--json", valueType: "flag", defaultValue: "false", summary: "Suppress progress only; terminal records remain NDJSON, not a JSON array"),
         .init(name: "--request-id", valueType: "string", summary: "Caller correlation ID, 1...128 UTF-8 bytes with no control characters; echoed on events after argument parsing"),
         .init(name: "--tools", valueType: "directory", summary: "Explicit Encoders directory; otherwise AIRU_ENCODER_DIR then bundled tools; never PATH"),

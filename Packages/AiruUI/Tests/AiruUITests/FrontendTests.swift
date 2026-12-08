@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import Testing
 import AiruCore
 import SwiftUI
@@ -14,7 +15,7 @@ import UniformTypeIdentifiers
     let model: CompressionViewModel
     let preferences: UserDefaults
     let suite: String
-    init() throws {
+    init(useAppDefaults: Bool = false) throws {
         var project = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { project.deleteLastPathComponent() }
         self.project = project
@@ -24,7 +25,9 @@ import UniformTypeIdentifiers
         service = CompressionService(executable: project.appendingPathComponent(".build/debug/airu"),
             tools: project.appendingPathComponent("Resources/Encoders"), cache: root.appendingPathComponent("cache"))
         model = CompressionViewModel(service: service, destinations: ExportDestinationManager(preferences: preferences,
-            initialURL: root.appendingPathComponent("Exports")))
+            initialURL: root.appendingPathComponent("Exports")), clipboardDirectory: root.appendingPathComponent("Clipboard"))
+        // Pin encoder settings in workflow regressions; test app defaults separately.
+        if !useAppDefaults { model.setDefaultFormat(.auto); model.setDefaultProfile(.airy) }
     }
     func fixture(_ name: String) -> URL { project.appendingPathComponent("Packages/AiruCore/Tests/AiruCoreTests/Fixtures/\(name)") }
     func cleanup() {
@@ -40,6 +43,239 @@ import UniformTypeIdentifiers
 }
 
 @MainActor @Suite(.serialized) struct FrontendTests {
+    private func videoFixture(_ url: URL) async throws {
+try? FileManager.default.removeItem(at: url)
+let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180, AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3000000]])
+let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB, kCVPixelBufferWidthKey as String:320,kCVPixelBufferHeightKey as String:180])
+writer.add(input); writer.startWriting(); writer.startSession(atSourceTime: .zero)
+for frame in 0..<60 {
+ while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+ var buffer: CVPixelBuffer?; CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
+ let pixel = buffer!; CVPixelBufferLockBaseAddress(pixel, []); let bytes=CVPixelBufferGetBaseAddress(pixel)!.assumingMemoryBound(to: UInt8.self)
+ for y in 0..<180 { for x in 0..<320 { let i=y*CVPixelBufferGetBytesPerRow(pixel)+x*4; bytes[i]=255;bytes[i+1]=UInt8((x+frame*3)%256); bytes[i+2]=UInt8(y%256); bytes[i+3]=UInt8((x+y+frame)%256) } }
+ CVPixelBufferUnlockBaseAddress(pixel, []); adaptor.append(pixel, withPresentationTime: CMTime(value:Int64(frame),timescale:30))
+}
+input.markAsFinished()
+        await writer.finishWriting()
+        if let error = writer.error { throw error }
+    }
+
+    @Test func selectedMediaGroupProcessesAllItsFilesAndResetsOnlyThatGroup() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        let first = try c.copy("tiny.png", to: "first.png")
+        let last = try c.copy("tiny.png", to: "last.png")
+        let video = c.root.appendingPathComponent("first.mov")
+        let secondVideo = c.root.appendingPathComponent("second.mov")
+        try await videoFixture(video)
+        try FileManager.default.copyItem(at: video, to: secondVideo)
+        c.model.importFiles([first, video, last, secondVideo]); try await c.model.waitUntilIdle()
+        #expect(c.model.hasMixedMedia)
+        #expect(c.model.jobs(in: .videos).map(\.sourceURL) == [video, secondVideo])
+        #expect(c.model.jobs(in: .images).map(\.sourceURL) == [first, last])
+        c.model.selectGroup(.images)
+        #expect(!c.model.settingsAreVideo)
+        c.model.exportAll()
+        c.model.selectGroup(.videos) // A running batch owns its settings.
+        #expect(c.model.selectedGroup == .images)
+        try await c.model.waitUntilIdle()
+        #expect(c.model.allCompleted)
+        #expect(c.model.jobs(in: .images).allSatisfy { $0.status == .completed })
+        #expect(c.model.jobs(in: .videos).allSatisfy { !$0.hasResult })
+        let imageExports = c.model.jobs(in: .images).map(\.exportedURL)
+        c.model.selectGroup(.videos)
+        #expect(c.model.settingsAreVideo && !c.model.allCompleted)
+        if ProcessInfo.processInfo.environment["AIRU_RENDER_GROUPS"] == "1" {
+            let host = NSHostingView(rootView: MainWindow(model: c.model).ignoresSafeArea())
+            host.safeAreaRegions = []
+            host.frame = NSRect(x: 0, y: 0, width: 640, height: 430)
+            let window = NSWindow(contentRect: host.frame,
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100))
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: URL(fileURLWithPath: "/tmp/airu-groups-app.png"))
+        }
+        c.model.setVideoFPS(24)
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(c.model.jobs(in: .videos).allSatisfy { $0.status == .completed && $0.videoResult?.options.fps == 24 })
+        c.model.resetAll(); try await c.model.waitUntilIdle()
+        #expect(c.model.jobs(in: .videos).allSatisfy { !$0.hasResult && $0.status == .ready })
+        #expect(c.model.jobs(in: .images).map(\.exportedURL) == imageExports)
+        #expect(c.model.jobs(in: .images).allSatisfy { $0.status == .completed })
+        c.model.removeGroup(.videos)
+        #expect(!c.model.hasMixedMedia && c.model.selectedGroup == nil)
+        #expect(c.model.jobs.count == 2)
+    }
+    @Test func videoContainerSettingsWaitForAirufyAndPreserveCompletedFiles() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        let video = c.root.appendingPathComponent("format.mov")
+        try await videoFixture(video)
+        c.model.importFiles([video]); try await c.model.waitUntilIdle()
+        let job = try #require(c.model.jobs.first)
+        if ProcessInfo.processInfo.environment["AIRU_RENDER_VIDEO_PANEL"] == "1" {
+            let state = FormatMenuState(value: .auto, profile: c.model.currentProfile, jpegAllowed: false,
+                                        select: { _ in }, selectProfile: c.model.setDefaultProfile)
+            state.resizeModel = c.model
+            let host = NSHostingView(rootView: FormatMenuContent(state: state, dismiss: {}))
+            host.frame = NSRect(x: 0, y: 0, width: 293, height: 230)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100))
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: "/tmp/airu-video-formats-panel.png"))
+        }
+        c.model.setVideoContainer(.webm)
+        #expect(c.model.videoContainer == .webm && job.requestedVideoContainer == .webm)
+        #expect(job.videoResult == nil && job.status == .ready)
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(job.status == .completed && job.exportedURL?.pathExtension == "webm")
+        let result = try #require(job.videoResult)
+        c.model.setVideoContainer(.mkv)
+        #expect(job.videoResult?.cacheKey == result.cacheKey)
+        c.model.reset(job); try await c.model.waitUntilIdle()
+        #expect(job.requestedVideoContainer == .mkv && job.videoResult == nil)
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(job.status == .completed && job.exportedURL?.pathExtension == "mkv")
+    }
+    @Test func mixedMediaWaitsForSettingsBetweenOrderedGroups() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        let first = try c.copy("tiny.png", to: "first.png")
+        let last = try c.copy("tiny.png", to: "last.png")
+        let video = c.root.appendingPathComponent("middle.mov")
+        try await videoFixture(video)
+        c.model.importFiles([first, video, last]); try await c.model.waitUntilIdle()
+        let ordered = c.model.jobs.sorted { $0.importOrder < $1.importOrder }
+        #expect(!c.model.settingsAreVideo)
+        #expect(ordered.allSatisfy { !$0.hasResult })
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(ordered[0].status == .completed)
+        #expect(ordered[1].status == .ready && ordered[2].status == .ready)
+        #expect(c.model.settingsAreVideo)
+        if ProcessInfo.processInfo.environment["AIRU_RENDER_VIDEO_UI"] == "1" {
+            let host = NSHostingView(rootView: MainWindow(model: c.model).ignoresSafeArea())
+            host.safeAreaRegions = []
+            host.frame = NSRect(x: 0, y: 0, width: 640, height: 430)
+            let window = NSWindow(contentRect: host.frame,
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100))
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: URL(fileURLWithPath: "/tmp/airu-video-workspace.png"))
+        }
+        c.model.setDefaultProfile(.superlight); c.model.setVideoFPS(24)
+        #expect(ordered[2].requestedProfile == .airy)
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(ordered[1].status == .completed)
+        #expect(ordered[1].videoResult?.options.profile == .superlight)
+        #expect(ordered[1].videoResult?.options.fps == 24)
+        #expect(!c.model.settingsAreVideo && ordered[2].status == .ready)
+        #expect(ordered[0].exportedURL != nil && ordered[1].exportedURL?.pathExtension == "mp4")
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(c.model.allCompleted)
+        c.model.resetAll(); try await c.model.waitUntilIdle()
+        #expect(ordered.allSatisfy { !$0.hasResult && $0.status == .ready })
+        #expect(!c.model.settingsAreVideo)
+    }
+
+    @Test func pastedPNGIsDurableAndWaitsForAirufy() async throws {
+        let c = try Context(useAppDefaults: true); defer { c.cleanup() }
+        let pasteboard = NSPasteboard.withUniqueName(); defer { pasteboard.releaseGlobally() }
+        let data = try Data(contentsOf: c.fixture("transparent.png"))
+        pasteboard.setData(data, forType: .png)
+        #expect(c.model.pasteImages(from: pasteboard))
+        try await c.model.waitUntilIdle()
+        let job = try #require(c.model.jobs.first)
+        #expect(job.filename.hasPrefix("Clipboard image "))
+        #expect(try Data(contentsOf: job.sourceURL) == data)
+        #expect(job.info?.hasTransparency == true)
+        #expect(job.status == .ready && job.result == nil)
+        #expect(job.requestedFormat == .avif && job.requestedProfile == .superlight)
+        pasteboard.clearContents()
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(job.status == .completed && job.exportedURL != nil)
+        c.model.reset(job); try await c.model.waitUntilIdle()
+        #expect(job.status == .ready && job.info?.hasTransparency == true)
+    }
+    @Test func pastePrefersOriginalFilesAndRoutesToActiveWorkspace() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        let pasteboard = NSPasteboard.withUniqueName(); defer { pasteboard.releaseGlobally() }
+        let file = c.fixture("photo.png")
+        pasteboard.writeObjects([file as NSURL])
+        pasteboard.setData(try Data(contentsOf: c.fixture("tiny.png")), forType: .png)
+        c.model.mode = .upscale
+        #expect(c.model.pasteImages(from: pasteboard))
+        try await c.model.waitUntilIdle()
+        #expect(c.model.jobs.isEmpty)
+        #expect(c.model.activeWorkspace.jobs.first?.sourceURL == file)
+        #expect(c.model.activeWorkspace.jobs.first?.requestedUpscale == 2)
+        pasteboard.clearContents(); pasteboard.setString("ordinary text", forType: .string)
+        #expect(!c.model.pasteImages(from: pasteboard))
+    }
+    @Test func pastedTIFFPreservesPixelDimensionsAndAlpha() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        let pasteboard = NSPasteboard.withUniqueName(); defer { pasteboard.releaseGlobally() }
+        let image = try #require(NSImage(contentsOf: c.fixture("transparent.png")))
+        pasteboard.setData(try #require(image.tiffRepresentation), forType: .tiff)
+        #expect(c.model.pasteImages(from: pasteboard))
+        try await c.model.waitUntilIdle()
+        let info = try #require(c.model.jobs.first?.info)
+        let original = try ImageAnalyzer().analyze(c.fixture("transparent.png"))
+        #expect(info.width == original.width && info.height == original.height && info.hasTransparency)
+    }
+    @Test func imageDefaultsAreAVIFSuperlightInBothWorkspaces() async throws {
+        let c = try Context(useAppDefaults: true); defer { c.cleanup() }
+        #expect(c.model.defaultFormat == .avif && c.model.defaultProfile == .superlight)
+        c.model.importFiles([c.fixture("photo.png")]); try await c.model.waitUntilIdle()
+        #expect(c.model.jobs.first?.requestedFormat == .avif && c.model.jobs.first?.requestedProfile == .superlight)
+        #expect(c.model.jobs.first?.result == nil)
+        c.model.mode = .upscale
+        #expect(c.model.activeWorkspace.defaultFormat == .avif)
+        #expect(c.model.activeWorkspace.defaultProfile == .superlight)
+    }
+    @Test func nextImageBatchRestoresOriginalDimensionsWithoutChangingCompletedResults() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        c.model.setDefaultFormat(.png)
+        let firstURL = try c.copy("photo.png", to: "resized.png")
+        let nextURL = try c.copy("photo.png", to: "next.png")
+        let thirdURL = try c.copy("photo.png", to: "after-clear.png")
+        c.model.importFiles([firstURL]); try await c.model.waitUntilIdle()
+        c.model.setDefaultResize(.resolution(width: 100, height: 100))
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        let completed = try #require(c.model.jobs.first)
+        #expect(completed.status == .completed)
+        let result = try #require(completed.result)
+        let exported = try #require(completed.exportedURL)
+        let before = try Data(contentsOf: exported)
+        c.model.importFiles([nextURL]); try await c.model.waitUntilIdle()
+        let next = try #require(c.model.jobs.first { $0.sourceURL == nextURL })
+        #expect(c.model.defaultResize == nil && next.requestedResize == nil && next.requestedUpscale == nil)
+        #expect(completed.result?.cacheKey == result.cacheKey && completed.status == .completed)
+        #expect(try Data(contentsOf: exported) == before)
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        let info = try ImageAnalyzer().analyze(try #require(next.exportedURL))
+        #expect(info.width == 550 && info.height == 368)
+        c.model.setDefaultResize(.scale(50))
+        for job in c.model.jobs { c.model.remove(job) }
+        c.model.importFiles([thirdURL]); try await c.model.waitUntilIdle()
+        #expect(c.model.defaultResize == nil && c.model.jobs.first?.requestedResize == nil)
+    }
+    @Test func addingFilesToUnfinishedBatchKeepsExplicitResize() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        c.model.importFiles([c.fixture("photo.png")]); try await c.model.waitUntilIdle()
+        c.model.setDefaultResize(.scale(50))
+        c.model.importFiles([c.fixture("photo.jpg")]); try await c.model.waitUntilIdle()
+        #expect(c.model.defaultResize == .scale(50))
+        #expect(c.model.jobs.allSatisfy { $0.requestedResize == .scale(50) })
+    }
     @Test func compressionUpscaleControlsToggleAndExcludeResize() async throws {
         let c = try Context(); defer { c.cleanup() }
         #expect(ApplicationMode.allCases == [.compress, .upscale])
@@ -65,7 +301,8 @@ import UniformTypeIdentifiers
         #expect(c.model.mode == .compress)
         c.model.mode = .upscale
         let workspace = c.model.activeWorkspace
-        #expect(workspace !== c.model && workspace.workflow == .upscale && workspace.defaultFormat == .png)
+        #expect(workspace !== c.model && workspace.workflow == .upscale && workspace.defaultFormat == .avif && workspace.defaultProfile == .superlight)
+        workspace.setDefaultFormat(.png); workspace.setDefaultProfile(.airy)
         let input = try #require(CGImageSourceCreateWithURL(c.fixture("photo.png") as CFURL, nil))
         let decoded = try #require(CGImageSourceCreateImageAtIndex(input, 0, nil))
         let small = try ImageResizer.resize(decoded, options: .resolution(width: 24, height: 32))

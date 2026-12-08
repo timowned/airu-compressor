@@ -9,6 +9,13 @@ import CoreGraphics
         for _ in 0..<5 { url.deleteLastPathComponent() }
         return url
     }
+    @Test func sourceTextureSurvivesFlatNeuralOutput() {
+        let source: [UInt8] = [80, 120, 80, 120]
+        let restored = source.map { RealESRGANUpscaler.texturePreservingChannel(neural: 100, sourcePremultiplied: $0, alpha: 255) }
+        #expect(restored == [94, 106, 94, 106])
+        #expect(RealESRGANUpscaler.texturePreservingChannel(neural: 220, sourcePremultiplied: 0, alpha: 0) == 0)
+        #expect(RealESRGANUpscaler.texturePreservingChannel(neural: 200, sourcePremultiplied: 50, alpha: 128) <= 128)
+    }
     @Test(arguments: [2, 4]) func realNeuralUpscalePreservesAlphaAndMetadata(_ factor: Int) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

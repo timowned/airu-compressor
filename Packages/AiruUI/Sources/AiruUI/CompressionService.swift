@@ -7,6 +7,8 @@ public struct CLIEvent: Decodable, Sendable {
     public let protocolVersion: Int
     public let sequence: Int
     public let type: String
+    public let videoAnalysis: VideoInfo?
+    public let videoResult: VideoResult?
     public let analysis: ImageInfo?
     public let progress: ProgressUpdate?
     public let result: CompressionResult?
@@ -136,10 +138,14 @@ public struct CLIProcessBridge: Sendable {
 }
 
 private actor EventResult {
+    var videoAnalysis: VideoInfo?
+    var videoResult: VideoResult?
     var analysis: ImageInfo?
     var result: CompressionResult?
     var destination: URL?
     func consume(_ event: CLIEvent) {
+        if let value = event.videoAnalysis { videoAnalysis = value }
+        if let value = event.videoResult { videoResult = value }
         if let value = event.analysis { analysis = value }
         if let value = event.result { result = value }
         if let value = event.destinationURL { destination = value }
@@ -157,6 +163,28 @@ public struct CompressionService: Sendable {
         CompressionService(executable: Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/airu-cli"))
     }
     private var cacheArguments: [String] { cache.map { ["--cache", $0.path] } ?? [] }
+    public func analyzeVideo(_ source: URL) async throws -> VideoInfo {
+        let value = EventResult()
+        try await bridge.run(["video-analyze", source.path] + (tools.map { ["--tools", $0.path] } ?? []), timeout: 180) { await value.consume($0) }
+        guard let info = await value.videoAnalysis else { throw AiruError("invalidProtocol", "No video metadata") }
+        return info
+    }
+    public func prepareVideo(_ source: URL, options: VideoOptions, progress: @escaping ProgressHandler) async throws -> VideoResult {
+        let value = EventResult()
+        let args = ["video-prepare", source.path, "--mode", options.profile.rawValue, "--container", options.format.rawValue] + (options.fps.map { ["--fps", String($0)] } ?? []) + cacheArguments + (tools.map { ["--tools", $0.path] } ?? [])
+        try await bridge.run(args, timeout: 86520) { event in
+            await value.consume(event)
+            if let update = event.progress { await progress(update) }
+        }
+        guard let result = await value.videoResult else { throw AiruError("invalidProtocol", "No compressed video") }
+        return result
+    }
+    public func exportVideo(_ result: VideoResult, to folder: URL) async throws -> URL {
+        let value = EventResult()
+        try await bridge.run(["video-export", "--key", result.cacheKey, "--destination", folder.path] + cacheArguments + (tools.map { ["--tools", $0.path] } ?? []), timeout: 3600) { await value.consume($0) }
+        guard let url = await value.destination else { throw AiruError("invalidProtocol", "No video export") }
+        return url
+    }
     public func analyze(_ source: URL) async throws -> ImageInfo {
         let value = EventResult()
         try await bridge.run(["analyze", source.path, "--json"], timeout: 30) { await value.consume($0) }

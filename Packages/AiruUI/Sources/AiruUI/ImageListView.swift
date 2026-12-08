@@ -26,18 +26,89 @@ private struct StatusColumnWidthKey: PreferenceKey {
 
 private struct ImageListRows: View {
     let model: CompressionViewModel
+    @State private var collapsed: Set<MediaGroup> = []
     @State private var statusColumnWidth: CGFloat?
     var body: some View {
         LazyVStack(spacing: 0) {
-            Rectangle().fill(.white.opacity(0.1)).frame(height: 1)
-            ForEach(model.jobs) { job in
-                ImageRowView(job: job, model: model, statusColumnWidth: statusColumnWidth)
+            if model.hasMixedMedia {
+                ForEach(MediaGroup.allCases, id: \.self) { group in
+                    MediaGroupHeader(group: group, selected: model.selectedGroup == group,
+                                     collapsed: collapsed.contains(group), enabled: !model.isCompressing,
+                                     select: { model.selectGroup(model.selectedGroup == group ? nil : group) },
+                                     toggle: {
+                                         if collapsed.contains(group) { collapsed.remove(group) } else { collapsed.insert(group) }
+                                     })
+                        .contextMenu {
+                            Button("Compress \(group.rawValue)") { model.selectGroup(group); model.exportAll() }
+                            Button("Reset \(group.rawValue)") {
+                                model.selectGroup(group); model.resetAll()
+                            }
+                            Button("Show \(group.rawValue) in Finder") { model.revealGroup(group) }
+                            Divider()
+                            Button("Remove \(group.rawValue)") { model.removeGroup(group) }
+                        }
+                        .disabled(model.isCompressing)
+                    if !collapsed.contains(group) {
+                        let files = model.jobs(in: group)
+                        ForEach(files) { job in
+                            ImageRowView(job: job, model: model, statusColumnWidth: statusColumnWidth)
+                            if job.id != files.last?.id || group == .images {
+                                Rectangle().fill(.white.opacity(0.1)).frame(height: 1)
+                            }
+                        }
+                    }
+                }
+            } else {
                 Rectangle().fill(.white.opacity(0.1)).frame(height: 1)
+                ForEach(model.jobs) { job in
+                    ImageRowView(job: job, model: model, statusColumnWidth: statusColumnWidth)
+                    Rectangle().fill(.white.opacity(0.1)).frame(height: 1)
+                }
             }
         }
+        // The Figma highlight extends four points above/below the 20pt header.
+        // Keep its rounded top edge inside the scroll viewport's vertical mask.
+        .padding(.vertical, model.hasMixedMedia ? 4 : 0)
         .onPreferenceChange(StatusColumnWidthKey.self) { width in
             statusColumnWidth = width > 0 ? width : nil
         }
+    }
+}
+
+/// Airu Figma 4079:688: 20pt content, 28pt highlight, 8pt side bleed.
+struct MediaGroupHeader: View {
+    let group: MediaGroup
+    let selected: Bool
+    let collapsed: Bool
+    let enabled: Bool
+    let select: () -> Void
+    let toggle: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: select) {
+                Text(group.rawValue).font(AiruStyle.text(12))
+                    .frame(maxWidth: .infinity, alignment: .leading).frame(height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel("Select \(group.rawValue) group")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            Button(action: toggle) {
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+                    .rotationEffect(.degrees(collapsed ? -90 : 0)).frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(group.rawValue)")
+        }
+        .foregroundStyle(selected ? Color.white : Color(white: 138/255))
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(selected ? Color(red: 0, green: 124/255, blue: 239/255) : Color.white.opacity(hovering && enabled ? 0.04 : 0))
+                .padding(.horizontal, -8).padding(.vertical, -4)
+                .allowsHitTesting(false)
+        }
+        .onHover { hovering = $0 }
+        .accessibilityIdentifier("group-\(group.rawValue.lowercased())")
     }
 }
 
@@ -142,10 +213,12 @@ struct ImageRowView: View {
         .accessibilityAction(named: "Reset to original") { model.reset(job) }
         .contextMenu {
             Button(model.workflow == .upscale ? "Upscale" : "Compress") { model.export(job) }.disabled(!job.canExport && !job.canCompress)
+            if !job.isVideo {
             Menu("Output format") {
                 ForEach(OutputFormat.allCases, id: \.self) { format in
                     Button(format.label) { model.setFormat(format, for: job) }.disabled(format == .jpeg && !job.canUseJPEG)
                 }
+            }
             }
             Button("Choose export folder…") { Task { await model.chooseDestination(for: job) } }
             if job.destinationOverride != nil {
@@ -168,7 +241,7 @@ struct ImageRowView: View {
                 .padding(.horizontal, -AiruStyle.inset)
                 .allowsHitTesting(false)
         }
-        .task(id: job.info?.contentSHA256) { await loadThumbnail() }
+        .task(id: job.info?.contentSHA256 ?? job.videoInfo?.contentSHA256) { await loadThumbnail() }
         .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: expanded)
         // Export can hide the actions without changing hover or keyboard focus.
         .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: actionsVisible)
@@ -204,7 +277,7 @@ struct ImageRowView: View {
         model.reveal(job)
     }
     private func loadThumbnail() async {
-        guard let identity = job.info?.contentSHA256 else { return }
+        guard let identity = job.info?.contentSHA256 ?? job.videoInfo?.contentSHA256 else { return }
         let image = await ImageThumbnailLoader.shared.image(at: job.sourceURL, contentIdentity: identity)
         guard !Task.isCancelled else { return }
         thumbnail = image
@@ -215,14 +288,14 @@ struct ImageRowView: View {
             Text(job.filename).font(AiruStyle.text(13, .light)).lineLimit(1).truncationMode(.middle)
                 .frame(minWidth: 50, maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 10) {
-                if let result = job.result {
-                    Text(result.selectedFormat.label).font(AiruStyle.text(12))
+                if let label = job.resultLabel {
+                    Text(label).font(AiruStyle.text(12))
                         .foregroundStyle(.white.opacity(0.8))
                         .padding(.horizontal, 10).frame(height: 26)
                         .background(AiruStyle.control, in: RoundedRectangle(cornerRadius: 8))
                         .frame(width: 60, alignment: .leading)
                         .padding(.trailing, 22)
-                        .accessibilityLabel("Converted to \(result.selectedFormat.label)")
+                        .accessibilityLabel("Converted to \(label)")
                 }
                 status
                     .fixedSize(horizontal: true, vertical: false)
@@ -306,12 +379,15 @@ struct ImageRowView: View {
                     .monospacedDigit().help("Compression complete; saving the verified output")
             }
         case .ready, .completed:
-            if let result = job.result {
+            if let video = job.videoResult {
+                FileSizeComparison(sourceSize: video.source.fileSize, outputSize: video.outputSize,
+                                   savingsPercentage: video.savingsPercentage, alreadyOptimized: video.keptOriginal)
+            } else if let result = job.result {
                 FileSizeComparison(result: result)
                     .help(result.options.upscale.map { "Real-ESRGAN \($0)× · Encoding verified against the enhanced reference" }
                           ?? "\(job.outputFormatLabel) · \(result.alreadyOptimized ? "Already optimized" : "Verified quality")")
-            } else if let info = job.info {
-                Text(FileSizeText.format(info.fileSize)).font(AiruStyle.text(13, .light))
+            } else if let bytes = job.sourceSize {
+                Text(FileSizeText.format(bytes)).font(AiruStyle.text(13, .light))
                     .foregroundStyle(AiruStyle.muted)
             }
         case .failed:
@@ -334,21 +410,32 @@ struct ImageRowView: View {
 }
 
 struct FileSizeComparison: View {
-    let result: CompressionResult
+    let sourceSize: Int64
+    let outputSize: Int64
+    let savingsPercentage: Double
+    let alreadyOptimized: Bool
+    init(result: CompressionResult) {
+        self.init(sourceSize: result.source.fileSize, outputSize: result.outputSize,
+                  savingsPercentage: result.savingsPercentage, alreadyOptimized: result.alreadyOptimized)
+    }
+    init(sourceSize: Int64, outputSize: Int64, savingsPercentage: Double, alreadyOptimized: Bool) {
+        self.sourceSize = sourceSize; self.outputSize = outputSize
+        self.savingsPercentage = savingsPercentage; self.alreadyOptimized = alreadyOptimized
+    }
     private var sizeColor: AnyShapeStyle {
-        result.outputSize > result.source.fileSize
+        outputSize > sourceSize
             ? AnyShapeStyle(Color(red: 1, green: 56/255, blue: 60/255)) : AnyShapeStyle(AiruStyle.success)
     }
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Text(FileSizeText.format(result.source.fileSize)).font(AiruStyle.text(13, .light)).foregroundStyle(AiruStyle.muted)
+            Text(FileSizeText.format(sourceSize)).font(AiruStyle.text(13, .light)).foregroundStyle(AiruStyle.muted)
             Text("→").font(AiruStyle.text(14)).foregroundStyle(AiruStyle.muted)
-            if result.alreadyOptimized {
+            if alreadyOptimized {
                 Text("Already optimized").font(AiruStyle.text(12)).foregroundStyle(AiruStyle.muted)
             } else {
-                Text(FileSizeText.format(result.outputSize)).font(AiruStyle.text()).foregroundStyle(sizeColor)
-                Text(String(format: "(%@%.0f%%)", result.savingsPercentage >= 0 ? "−" : "+", abs(result.savingsPercentage)))
-                    .font(AiruStyle.text(10)).foregroundStyle(result.savingsPercentage >= 0 ? AnyShapeStyle(AiruStyle.green.opacity(0.66)) : sizeColor)
+                Text(FileSizeText.format(outputSize)).font(AiruStyle.text()).foregroundStyle(sizeColor)
+                Text(String(format: "(%@%.0f%%)", savingsPercentage >= 0 ? "−" : "+", abs(savingsPercentage)))
+                    .font(AiruStyle.text(10)).foregroundStyle(savingsPercentage >= 0 ? AnyShapeStyle(AiruStyle.green.opacity(0.66)) : sizeColor)
             }
         }.monospacedDigit()
     }

@@ -18,7 +18,7 @@ public struct RealESRGANUpscaler: Sendable {
                 throw AiruError("invalidUpscaler", "Real-ESRGAN helper or model checksum mismatch: \(name)")
             }
         }
-        return Files.hash(data)
+        return Files.hash(data) + "|source-blend-30-v1"
     }
     func upscale(_ original: CGImage, factor: Int, workspace: URL, timeout: Double) async throws -> CGImage {
         guard [2, 4].contains(factor) else { throw AiruError("invalidOptions", "Real-ESRGAN supports 2× or 4× output") }
@@ -61,12 +61,24 @@ public struct RealESRGANUpscaler: Sendable {
             if y % 64 == 0 { try Task.checkCancellation() }
             for x in 0..<neural.width {
                 let i = y * neural.bytesPerRow + x * 4, a = alphaData[y * alpha.bytesPerRow + x * 4 + 3]
-                for c in 0..<3 { bytes[i + c] = UInt8((Int(bytes[i + c]) * Int(a) + 127) / 255) }
+                let sourceIndex = y * alpha.bytesPerRow + x * 4
+                for c in 0..<3 {
+                    bytes[i + c] = Self.texturePreservingChannel(neural: bytes[i + c],
+                        sourcePremultiplied: alphaData[sourceIndex + c], alpha: a)
+                }
                 bytes[i + 3] = a
             }
         }
         let restored = try Self.image(bytes, width: neural.width, height: neural.height, rowBytes: neural.bytesPerRow, space: space)
         return restored
+    }
+    /// Retain source detail that the restoration model can classify as noise.
+    /// Both terms are in the source RGB space; blend after premultiplication so
+    /// transparent edges keep their original coverage without introducing halos.
+    static func texturePreservingChannel(neural: UInt8, sourcePremultiplied: UInt8, alpha: UInt8) -> UInt8 {
+        let enhanced = (Int(neural) * Int(alpha) + 127) / 255
+        let source = min(Int(sourcePremultiplied), Int(alpha))
+        return UInt8((enhanced * 70 + source * 30 + 50) / 100)
     }
     private static func image(_ bytes: [UInt8], width: Int, height: Int, rowBytes: Int, space: CGColorSpace) throws -> CGImage {
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),

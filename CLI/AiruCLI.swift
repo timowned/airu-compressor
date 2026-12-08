@@ -6,6 +6,8 @@ private struct Arguments {
     let command: String
     var files: [URL] = []
     var options = OptimizationOptions()
+    var fps: Double?
+    var videoContainer: VideoContainer = .mp4
     var tools: URL?
     var cache: URL?
     var destination: URL?
@@ -34,6 +36,12 @@ private struct Arguments {
                 defer { index += 1 }; return args[index]
             }
             switch arg {
+            case "--container":
+                guard let container = VideoContainer(rawValue: try value()) else { throw AiruError("usage", "Video container must be mp4, mkv or webm") }
+                videoContainer = container
+            case "--fps":
+                guard let n = Double(try value()) else { throw AiruError("usage", "FPS must be a number") }
+                fps = n
             case "--format":
                 let raw = try value()
                 guard let f = OutputFormat(rawValue: raw == "jpg" ? "jpeg" : raw) else { throw AiruError("usage", "Invalid output format \(raw)") }
@@ -95,6 +103,7 @@ private struct Arguments {
             throw AiruError("usage", "Unknown command \(command); use capabilities for machine-readable usage")
         }
         if help { return }
+        if let fps, !fps.isFinite || !(1...120).contains(fps) { throw AiruError("usage", "FPS must be 1...120") }
         let allowed = Set(contract.options + AgentCapabilities().globalOptions)
         guard suppliedOptions.isSubset(of: allowed) else {
             throw AiruError("usage", "Options not supported by \(name): \(suppliedOptions.subtracting(allowed).sorted().joined(separator: ", "))")
@@ -119,6 +128,8 @@ private struct Event: Encodable, Sendable {
     var sequence = 0
     var type: String
     var sourceURL: URL?
+    var videoAnalysis: VideoInfo?
+    var videoResult: VideoResult?
     var analysis: ImageInfo?
     var progress: ProgressUpdate?
     var result: CompressionResult?
@@ -180,6 +191,9 @@ private actor Output {
             airu optimize FILE [--destination DIR] [OPTIONS]
             airu batch FILE... [--destination DIR] [--concurrency 2] [OPTIONS]
             airu export --key SHA256 [--cache DIR] [--destination DIR]
+            airu video-analyze FILE
+            airu video-prepare FILE [--mode airy|superlight] [--container mp4|mkv|webm] [--fps 1...120]
+            airu video-export --key SHA256 [--destination DIR]
             airu doctor --tools DIR
             UPSCALE: --upscale 2|4 (offline Real-ESRGAN x4plus; exclusive with resize)
             RESIZE: --scale PERCENT or --width PIXELS --height PIXELS (aspect-fill crop; --alignment defaults to center)
@@ -194,6 +208,25 @@ private actor Output {
         }
         if args.command == "capabilities" {
             await output.send(Event(type: "capabilities", capabilities: AgentCapabilities())); return 0
+        }
+        if args.command.hasPrefix("video-") {
+            if args.command == "video-analyze" {
+                let tools = try? args.tools.map { Toolchain(directory: $0) } ?? Toolchain.bundled()
+                let helper = tools?.directory.deletingLastPathComponent().appendingPathComponent("HandBrake/bin/HandBrakeCLI")
+                let info = try await VideoInfo.analyze(args.files[0], handBrake: helper)
+                await output.send(Event(type: "analysis", videoAnalysis: info)); return 0
+            }
+            let tools = try args.tools.map { Toolchain(directory: $0) } ?? Toolchain.bundled()
+            let engine = VideoCompressionEngine(directory: tools.directory.deletingLastPathComponent().appendingPathComponent("HandBrake"),
+                cache: args.cache ?? CompressionCache().root)
+            if args.command == "video-export", let key = args.key {
+                let url = try await engine.export(key, to: args.destination ?? ExportManager.defaultDirectory)
+                await output.send(Event(type: "exported", destinationURL: url)); return 0
+            }
+            let result = try await engine.prepare(args.files[0], options: VideoOptions(profile: args.options.pngMode == .airy ? .airy : .superlight, fps: args.fps, container: args.videoContainer)) { progress in
+                if !args.json { await output.send(Event(type: "progress", progress: progress)) }
+            }
+            await output.send(Event(type: "ready", videoResult: result)); return 0
         }
         let cache = args.cache.map { CompressionCache(root: $0) } ?? CompressionCache()
         if args.command == "export" {

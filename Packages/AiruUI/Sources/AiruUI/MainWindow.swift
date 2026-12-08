@@ -14,6 +14,7 @@ public struct MainWindow: View {
 private struct WorkspaceWindow: View {
     @Bindable var model: CompressionViewModel
     @Binding var selectedMode: ApplicationMode
+    @Namespace private var upscaleSelection
     @Namespace private var tabSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTarget = false
@@ -119,20 +120,31 @@ private struct WorkspaceWindow: View {
                     .opacity(formatMenuPresented ? 0 : 1)
                     .accessibilityHidden(formatMenuPresented)
                     .animation(.easeInOut(duration: 0.16), value: formatMenuPresented)
-                FormatSelector(value: model.defaultFormat, profile: model.defaultProfile,
+                FormatSelector(value: model.defaultFormat, profile: model.currentProfile,
                                caption: "Default output format", resizeModel: model.workflow == .compress ? model : nil, jpegAllowed: model.canUseJPEG,
                                onPresentationChange: { formatMenuPresented = $0 },
                                select: model.setDefaultFormat, selectProfile: model.setDefaultProfile)
                     .accessibilityIdentifier("default-format")
+                    .disabled(model.isCompressing)
             }
+            if !model.settingsAreVideo {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Upscale").font(.system(size: 13)).foregroundStyle(.white.opacity(0.5)).frame(height: 9)
                 HStack(spacing: 2) {
                     ForEach([2, 4], id: \.self) { factor in
-                        Button { model.setUpscaleFactor(factor) } label: {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+                                model.setUpscaleFactor(factor)
+                            }
+                        } label: {
                             Text("\(factor)×").font(AiruStyle.text(13, .medium)).frame(width: 30, height: 30)
-                                .background((model.workflow == .upscale ? model.upscaleFactor : model.compressionUpscaleFactor) == factor ? Color(white: 0.2) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 7))
+                                .background {
+                                    if (model.workflow == .upscale ? model.upscaleFactor : model.compressionUpscaleFactor) == factor {
+                                        RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.2))
+                                            .frame(width: 32, height: 31)
+                                            .matchedGeometryEffect(id: "upscale-factor", in: upscaleSelection)
+                                    }
+                                }
                         }.buttonStyle(.plain).accessibilityLabel("Upscale \(factor) times")
                             .accessibilityAddTraits((model.workflow == .upscale ? model.upscaleFactor : model.compressionUpscaleFactor) == factor ? .isSelected : [])
                     }
@@ -140,6 +152,8 @@ private struct WorkspaceWindow: View {
                 .padding(4).background(AiruStyle.control, in: RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AiruStyle.controlBorder))
                 .help("Real-ESRGAN x4plus · offline AI enhancement")
+                .disabled(model.isCompressing)
+            }
             }
             DestinationPicker(url: model.destinations.defaultURL) { Task { await model.chooseDestination() } }
             Spacer(minLength: 0)
@@ -253,9 +267,9 @@ struct DropZoneView: View {
                          style: StrokeStyle(lineWidth: 1.5, dash: [10, 10])))
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain).accessibilityLabel("Drop images here or browse files")
+        .buttonStyle(.plain).accessibilityLabel("Drop images or videos here, or browse files")
         .accessibilityIdentifier("drop-zone").keyboardShortcut("o", modifiers: .command)
-        .help("Drop JPEG, PNG, HEIC or WebP images, or click to browse")
+        .help("Drop images or videos, or click to browse")
     }
 }
 

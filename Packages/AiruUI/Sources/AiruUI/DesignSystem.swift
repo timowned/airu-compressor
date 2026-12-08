@@ -45,9 +45,15 @@ private struct AiruStyledButton<Label: View>: View {
                             .fill(Color.black.opacity(kind == .primary && hovering && isEnabled ? 0.15 : 0))
                     }
             }
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(kind == .primary ? Color(white: 19/255) : rim, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(kind == .primary ? .clear : rim, lineWidth: 1))
             .padding(1)
-            .background(kind == .primary ? Color(white: 102/255) : Color(white: 16/255), in: RoundedRectangle(cornerRadius: 10))
+            .background(kind == .primary ? Color(white: 158/255) : Color(white: 16/255), in: RoundedRectangle(cornerRadius: 10))
+            .padding(kind == .primary ? 1 : 0)
+            .background {
+                if kind == .primary {
+                    RoundedRectangle(cornerRadius: 11).fill(Color(white: 19/255))
+                }
+            }
             .opacity(!isEnabled && kind == .secondary ? 0.45 : 1)
             .contentShape(RoundedRectangle(cornerRadius: 10))
             .onHover { hovering = $0 }

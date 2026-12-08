@@ -1,4 +1,6 @@
 import Foundation
+import AVFoundation
+import AiruCore
 import CoreGraphics
 import ImageIO
 
@@ -24,6 +26,15 @@ final class ImageThumbnailLoader: @unchecked Sendable {
                 }
                 let access = ScopedURL(url)
                 defer { withExtendedLifetime(access) {} }
+                if VideoInfo.extensions.contains(url.pathExtension.lowercased()) {
+                    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                    generator.appliesPreferredTrackTransform = true
+                    generator.maximumSize = CGSize(width: maximumPixels, height: maximumPixels)
+                    let image = try? generator.copyCGImage(at: .zero, actualTime: nil)
+                    if let image { cache.setObject(image, forKey: cacheKey, cost: image.bytesPerRow * image.height) }
+                    continuation.resume(returning: image)
+                    return
+                }
                 guard let source = CGImageSourceCreateWithURL(url as CFURL,
                     [kCGImageSourceShouldCache: false] as CFDictionary) else {
                     continuation.resume(returning: nil)

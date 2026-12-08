@@ -9,28 +9,38 @@ if [[ ! -f Resources/Upscaler/manifest.json || ! -f Resources/Upscaler/models/re
   echo "Bundle Real-ESRGAN first: python3 Scripts/bundle-upscaler.py" >&2
   exit 1
 fi
+if [[ ! -x Resources/HandBrake/bin/HandBrakeCLI ]]; then
+  echo "Bundle HandBrake first: python3 Scripts/bundle-handbrake.py" >&2
+  exit 1
+fi
 swift Scripts/generate-icon.swift --generate
 swift build -c release --arch arm64
 airu_cli_bin="$(swift build -c release --arch arm64 --show-bin-path)"
 xcodebuild -project Airu.xcodeproj -scheme Airu -configuration Release -derivedDataPath .build/xcode \
   ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 mkdir -p dist
-ditto .build/xcode/Build/Products/Release/Airu.app dist/Airu.app
-ditto Resources/Encoders dist/Airu.app/Contents/Resources/Encoders
-ditto Resources/Upscaler dist/Airu.app/Contents/Resources/Upscaler
-cp "$airu_cli_bin/airu" dist/Airu.app/Contents/MacOS/airu-cli
+airu_package_root="$(mktemp -d "$PWD/dist/.airu-package.XXXXXX")"
+airu_app_stage="$airu_package_root/Airu.app"
+trap 'rm -rf "$airu_package_root"' EXIT
+ditto .build/xcode/Build/Products/Release/Airu.app "$airu_app_stage"
+ditto Resources/Encoders "$airu_app_stage"/Contents/Resources/Encoders
+ditto Resources/Upscaler "$airu_app_stage"/Contents/Resources/Upscaler
+ditto Resources/HandBrake "$airu_app_stage"/Contents/Resources/HandBrake
+cp "$airu_cli_bin/airu" "$airu_app_stage"/Contents/MacOS/airu-cli
 # Retain actool's system-facing AppIcon and package the full-resolution Dock family separately.
-swift Scripts/generate-icon.swift --package dist/Airu.app
+swift Scripts/generate-icon.swift --package "$airu_app_stage"
 identity="${AIRU_SIGN_IDENTITY:--}"
 signing_options=(--options 0)
 if [[ "$identity" != "-" ]]; then signing_options=(--options runtime); fi
 while IFS= read -r -d '' artifact; do
   codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" "$artifact"
-done < <(find dist/Airu.app/Contents/Resources/Encoders/lib dist/Airu.app/Contents/Resources/Encoders/bin -type f -print0)
-codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" dist/Airu.app/Contents/Resources/Upscaler/bin/realesrgan-ncnn-vulkan
-python3 Scripts/update-manifest.py dist/Airu.app/Contents/Resources/Upscaler
-codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" dist/Airu.app/Contents/MacOS/airu-cli
-python3 Scripts/update-manifest.py dist/Airu.app/Contents/Resources/Encoders
-codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" dist/Airu.app
-codesign --verify --deep --strict dist/Airu.app
+done < <(find "$airu_app_stage"/Contents/Resources/Encoders/lib "$airu_app_stage"/Contents/Resources/Encoders/bin -type f -print0)
+codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" "$airu_app_stage"/Contents/Resources/Upscaler/bin/realesrgan-ncnn-vulkan
+codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" "$airu_app_stage"/Contents/Resources/HandBrake/bin/HandBrakeCLI
+python3 Scripts/update-manifest.py "$airu_app_stage"/Contents/Resources/Upscaler
+codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" "$airu_app_stage"/Contents/MacOS/airu-cli
+python3 Scripts/update-manifest.py "$airu_app_stage"/Contents/Resources/Encoders
+codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" "$airu_app_stage"
+codesign --verify --deep --strict "$airu_app_stage"
+swift Scripts/publish-app.swift "$airu_app_stage" dist/Airu.app
 echo "Built dist/Airu.app (arm64, bundled minimum macOS 27.0)"

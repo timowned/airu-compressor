@@ -25,3 +25,5 @@ Tests/ScrollingInput/
 Tests/end-to-end.ndjson
 Resources/Upscaler/bin/
 Resources/Upscaler/models/
+
+Resources/HandBrake/bin/
