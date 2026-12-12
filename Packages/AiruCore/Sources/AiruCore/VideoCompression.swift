@@ -11,15 +11,42 @@ public enum VideoProfile: String, Codable, Sendable, CaseIterable { case airy, s
 public struct VideoOptions: Codable, Sendable, Equatable {
     public var profile: VideoProfile
     public var fps: Double?
+    public var scale: Double?
+    public var width: Int?
+    public var height: Int?
     public var container: VideoContainer?
     public var format: VideoContainer { container ?? .mp4 }
-    public init(profile: VideoProfile = .airy, fps: Double? = nil, container: VideoContainer = .mp4) { self.profile = profile; self.fps = fps; self.container = container }
+    public init(profile: VideoProfile = .airy, fps: Double? = nil, container: VideoContainer = .mp4, width: Int? = nil, height: Int? = nil, scale: Double? = nil) { self.profile = profile; self.fps = fps; self.container = container; self.width = width; self.height = height; self.scale = scale }
     public var rfCandidates: [Double] { [format == .webm ? (profile == .airy ? 34.5 : 43) : (profile == .airy ? 22 : 24)] }
     public var handBrakePreset: String {
         (profile == .airy ? "Fast" : "Very Fast") + (format == .webm ? " 2160p60 4K AV1" : " 1080p30")
     }
     public var codecLabel: String { format == .webm ? "AV1" : "H.264" }
+    public func dimensions(for source: VideoInfo) throws -> (width: Int, height: Int) {
+        try dimensions(width: source.width, height: source.height)
+    }
+    public func dimensions(width sourceWidth: Int, height sourceHeight: Int) throws -> (width: Int, height: Int) {
+        try validate()
+        if let scale {
+            let scaled = try ResizeOptions.scale(scale).dimensions(width: sourceWidth, height: sourceHeight)
+            let width = max(2, Int((Double(scaled.width) / 2).rounded()) * 2)
+            let height = max(2, Int((Double(scaled.height) / 2).rounded()) * 2)
+            try VideoOptions(width: width, height: height).validate()
+            return (width, height)
+        }
+        return (width ?? sourceWidth, height ?? sourceHeight)
+    }
     public func validate() throws {
+        if let scale {
+            try ResizeOptions.scale(scale).validate()
+            guard width == nil && height == nil else { throw AiruError("invalidResolution", "Choose percentage scale or exact dimensions") }
+        }
+        guard (width == nil) == (height == nil) else { throw AiruError("invalidResolution", "Enter both video dimensions") }
+        for value in [width, height].compactMap({ $0 }) {
+            guard (32...16384).contains(value), value.isMultiple(of: 2) else {
+                throw AiruError("invalidResolution", "Video dimensions must be even numbers between 32 and 16384")
+            }
+        }
         if let fps, !fps.isFinite || fps < 1 || fps > 120 { throw AiruError("invalidFPS", "FPS must be between 1 and 120, or Original") }
     }
 }
@@ -128,7 +155,7 @@ public struct VideoCompressionEngine: Sendable {
         let info = try await VideoInfo.analyze(source, handBrake: executable)
         guard Files.fm.isExecutableFile(atPath: executable.path) else { throw AiruError("missingHandBrake", "Bundled HandBrakeCLI is missing. Run Scripts/bundle-handbrake.py and rebuild Airu") }
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        let key = Files.hash(try encoder.encode(options) + Data((info.contentSHA256 + source.standardizedFileURL.path + (try Files.digest(executable)) + "video-v4-containers-fast").utf8))
+        let key = Files.hash(try encoder.encode(options) + Data((info.contentSHA256 + source.standardizedFileURL.path + (try Files.digest(executable)) + "video-v5-resolution").utf8))
         if let result = try? await require(key) { return result }
         // Quarantine invalid cache data without touching any original/export.
         Files.remove(cache.appendingPathComponent(key))
@@ -136,10 +163,16 @@ public struct VideoCompressionEngine: Sendable {
         let work = cache.appendingPathComponent(".staging-\(UUID())")
         try Files.directory(work); defer { Files.remove(work) }
         let file = work.appendingPathComponent("output.\(options.format.rawValue)")
+        let target = try options.dimensions(for: info)
+        // Crop in source coordinates before HandBrake's high-quality scaling.
+        let factor = max(Double(target.width) / Double(info.width), Double(target.height) / Double(info.height))
+        let cropX = max(0, Int((Double(info.width) - Double(target.width) / factor) / 4) * 2)
+        let cropY = max(0, Int((Double(info.height) - Double(target.height) / factor) / 4) * 2)
+        // HandBrake CLI force dimensions include the source crop margins.
         var args = ["-i", source.path, "-o", file.path, "--json", "--min-duration", "0", "-f", options.format.handBrakeFormat,
                     "-e", options.format == .webm ? "svt_av1_10bit" : "x264", "-q", String(options.rfCandidates[0]),
-                    "--encoder-preset", options.format == .webm ? (options.profile == .airy ? "6" : "7") : (options.profile == .airy ? "fast" : "veryfast"), "--encopts", options.format == .webm ? "lp=2" : "threads=2", "--crop-mode", "none", "--non-anamorphic", "--width", String(info.width),
-                    "--height", String(info.height), "-X", String(info.width), "-Y", String(info.height), "--no-comb-detect", "--no-decomb", "--all-audio", "-E", options.format == .webm ? "opus" : "ca_aac",
+                    "--encoder-preset", options.format == .webm ? (options.profile == .airy ? "6" : "7") : (options.profile == .airy ? "fast" : "veryfast"), "--encopts", options.format == .webm ? "lp=2" : "threads=2", "--crop-mode", "custom", "--crop", "\(cropY):\(cropY):\(cropX):\(cropX)", "--non-anamorphic", "--no-keep-display-aspect", "--modulus", "2", "--width", String(target.width + 2 * cropX),
+                    "--height", String(target.height + 2 * cropY), "-X", String(target.width), "-Y", String(target.height), "--no-comb-detect", "--no-decomb", "--all-audio", "-E", options.format == .webm ? "opus" : "ca_aac",
                     "--audio-fallback", options.format == .webm ? "opus" : "ca_aac", "--all-subtitles", "--markers"]
         args = ["--preset", options.handBrakePreset] + args + ["--encoder-level", "auto", "--ab", "160", "--mixdown", "stereo"]
         if options.format == .mp4 { args += ["--optimize"] }
@@ -157,10 +190,10 @@ public struct VideoCompressionEngine: Sendable {
                 await observer.consume($0, handler: progress)
             }
             let output = try await VideoInfo.analyze(file, handBrake: executable)
-            guard output.width == info.width, output.height == info.height,
+            guard output.width == target.width, output.height == target.height,
                   abs(output.duration - info.duration) <= max(0.5, 2 / info.fps), output.audioTracks == info.audioTracks,
                   options.fps.map({ abs(output.fps - $0) < 0.1 }) ?? true else {
-                throw AiruError("videoValidationFailed", "HandBrake output dimensions, duration, audio tracks or FPS did not match the requested video")
+                throw AiruError("videoValidationFailed", "HandBrake output did not match the requested video: expected \(target.width)×\(target.height), received \(output.width)×\(output.height); duration \(output.duration)s, audio tracks \(output.audioTracks), FPS \(output.fps)")
             }
             if output.fileSize < info.fileSize { accepted = output; acceptedRF = rf; break }
         }
@@ -168,8 +201,8 @@ public struct VideoCompressionEngine: Sendable {
         var originalContainer: String?
         let storedFile: URL
         if accepted == nil {
-            // An explicit FPS request must never be silently replaced by an unchanged source.
-            guard options.fps == nil else { throw AiruError("noSmallerVideo", "No smaller video was produced with the requested FPS and container. Choose different settings or keep the original file.") }
+            // Explicit FPS or resolution must never be silently replaced by an unchanged source.
+            guard options.fps == nil && options.width == nil && options.scale == nil else { throw AiruError("noSmallerVideo", "No smaller video was produced with the requested FPS, resolution and container. Choose different settings or keep the original file.") }
             let ext = source.pathExtension.lowercased()
             guard ext == options.format.rawValue else { throw AiruError("noSmallerVideo", "No smaller video was produced; keep the original file") }
             originalContainer = ext
@@ -192,13 +225,14 @@ public struct VideoCompressionEngine: Sendable {
         let result = try JSONDecoder().decode(VideoResult.self, from: Data(contentsOf: folder.appendingPathComponent("result.json")))
         guard (result.originalContainer == nil || VideoInfo.extensions.contains(result.fileExtension)),
               result.outputSize <= result.source.fileSize,
-              !result.keptOriginal || (result.options.fps == nil && result.outputSHA256 == result.source.contentSHA256),
+              !result.keptOriginal || (result.options.fps == nil && result.options.width == nil && result.options.scale == nil && result.outputSHA256 == result.source.contentSHA256),
               result.cacheKey == key, result.cachedFileURL.standardizedFileURL == folder.appendingPathComponent("output.\(result.fileExtension)").standardizedFileURL,
               try Files.digest(result.cachedFileURL) == result.outputSHA256, try Files.size(result.cachedFileURL) == result.outputSize,
               try Files.digest(result.source.sourceURL) == result.source.contentSHA256 else { throw AiruError("cacheInvalid", "Video cache or original changed") }
         try result.options.validate()
         let info = try await VideoInfo.analyze(result.cachedFileURL, handBrake: directory.appendingPathComponent("bin/HandBrakeCLI"))
-        guard info.width == result.source.width, info.height == result.source.height,
+        let target = try result.options.dimensions(for: result.source)
+        guard info.width == target.width, info.height == target.height,
               abs(info.duration - result.source.duration) <= max(0.5, 2 / result.source.fps),
               info.audioTracks == result.source.audioTracks,
               result.options.fps.map({ abs(info.fps - $0) < 0.1 }) ?? true else {

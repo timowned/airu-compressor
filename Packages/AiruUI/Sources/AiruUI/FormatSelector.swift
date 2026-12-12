@@ -73,6 +73,7 @@ struct FormatSelector: View {
 struct FormatMenuContent: View {
     static let panelWidth: CGFloat = 276
     static let resizePanelWidth: CGFloat = 293
+    static let videoPanelWidth: CGFloat = 312
     @Bindable var state: FormatMenuState
     let dismiss: () -> Void
     @State private var alignmentPresented = false
@@ -138,7 +139,7 @@ struct FormatMenuContent: View {
                 .background(Color(white: 24/255), in: RoundedRectangle(cornerRadius: 8))
             }
         }
-        .padding(10).frame(width: state.resizeModel == nil ? Self.panelWidth : Self.resizePanelWidth, height: state.resizeModel == nil ? 156 : 230)
+        .padding(10).frame(width: state.resizeModel?.settingsAreVideo == true ? Self.videoPanelWidth : (state.resizeModel == nil ? Self.panelWidth : Self.resizePanelWidth), height: state.resizeModel == nil ? 156 : 230)
         .background(AiruStyle.control, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AiruStyle.controlBorder, lineWidth: 1))
         .overlay(alignment: .topTrailing) {
@@ -222,7 +223,7 @@ private struct FormatMenuAnchor: NSViewRepresentable {
             }
             guard let window = anchor.window else { return }
             let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-            let panel = FormatPanel(contentRect: NSRect(x: anchorRect.minX, y: anchorRect.maxY + 10, width: resizeModel == nil ? FormatMenuContent.panelWidth : FormatMenuContent.resizePanelWidth, height: resizeModel == nil ? 156 : 230),
+            let panel = FormatPanel(contentRect: NSRect(x: anchorRect.minX, y: anchorRect.maxY + 10, width: resizeModel?.settingsAreVideo == true ? FormatMenuContent.videoPanelWidth : (resizeModel == nil ? FormatMenuContent.panelWidth : FormatMenuContent.resizePanelWidth), height: resizeModel == nil ? 156 : 230),
                                     styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.title = "Output format"; panel.isOpaque = false; panel.backgroundColor = .clear
             panel.hasShadow = false; panel.level = .popUpMenu; panel.hidesOnDeactivate = true

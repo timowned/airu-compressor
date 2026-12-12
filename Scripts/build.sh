@@ -42,5 +42,15 @@ codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" "$a
 python3 Scripts/update-manifest.py "$airu_app_stage"/Contents/Resources/Encoders
 codesign --force "${signing_options[@]}" --timestamp=none --sign "$identity" "$airu_app_stage"
 codesign --verify --deep --strict "$airu_app_stage"
+# Xcode registers its intermediate app even though the CLI and offline engines
+# are only added during packaging. Keep that incomplete copy out of Open With.
+if ! airu_unregister_message="$(/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+  -u "$PWD/.build/xcode/Build/Products/Release/Airu.app" 2>&1)"; then
+  # kLSApplicationNotFoundErr means this copy is already unregistered.
+  case "$airu_unregister_message" in
+    *": -10814"*) ;;
+    *) printf '%s\n' "$airu_unregister_message" >&2; exit 1 ;;
+  esac
+fi
 swift Scripts/publish-app.swift "$airu_app_stage" dist/Airu.app
 echo "Built dist/Airu.app (arm64, bundled minimum macOS 27.0)"

@@ -110,6 +110,48 @@ input.markAsFinished()
         #expect(!c.model.hasMixedMedia && c.model.selectedGroup == nil)
         #expect(c.model.jobs.count == 2)
     }
+    @Test func videoResolutionReachesCLIAndPreservesCompletedJobs() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        let video = c.root.appendingPathComponent("resolution.mov")
+        try await videoFixture(video)
+        c.model.importFiles([video]); try await c.model.waitUntilIdle()
+        let job = try #require(c.model.jobs.first)
+        c.model.setVideoResolution(width: 160, height: 90)
+        #expect(job.requestedVideoWidth == 160 && job.requestedVideoHeight == 90)
+        #expect(job.status == .ready && !job.hasResult)
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(job.status == .completed)
+        let result = try #require(job.videoResult)
+        #expect(result.options.width == 160 && result.options.height == 90)
+        let output = try await VideoInfo.analyze(try #require(job.exportedURL))
+        #expect(output.width == 160 && output.height == 90)
+        c.model.setVideoResolution(width: 128, height: 128)
+        #expect(job.videoResult?.cacheKey == result.cacheKey)
+        c.model.reset(job); try await c.model.waitUntilIdle()
+        #expect(job.requestedVideoWidth == 128 && !job.hasResult)
+        c.model.setVideoResolution(width: nil, height: nil)
+        #expect(job.requestedVideoWidth == nil && job.requestedVideoHeight == nil)
+    }
+    @Test func videoScaleSyncRestorationAndBatchSettings() async throws {
+        let c = try Context(); defer { c.cleanup() }
+        let first = c.root.appendingPathComponent("scale-first.mov")
+        let second = c.root.appendingPathComponent("scale-second.mov")
+        try await videoFixture(first)
+        try FileManager.default.copyItem(at: first, to: second)
+        c.model.importFiles([first, second]); try await c.model.waitUntilIdle()
+        c.model.setVideoResolution(width: 128, height: 128)
+        #expect(c.model.videoResize == .resolution(width: 128, height: 128))
+        c.model.setVideoResize(.scale(50))
+        #expect(c.model.videoResize == .scale(50) && c.model.videoWidth == nil)
+        #expect(c.model.jobs.allSatisfy { $0.requestedVideoScale == 50 && $0.requestedVideoWidth == nil && !$0.hasResult })
+        c.model.exportAll(); try await c.model.waitUntilIdle()
+        #expect(c.model.jobs.allSatisfy { $0.status == .completed && $0.videoResult?.options.scale == 50 })
+        c.model.setVideoResize(nil) // 100% removes percentage and crop overrides.
+        for job in c.model.jobs { c.model.reset(job) }
+        try await c.model.waitUntilIdle()
+        #expect(c.model.videoResize == nil)
+        #expect(c.model.jobs.allSatisfy { $0.requestedVideoScale == nil && $0.requestedVideoWidth == nil && $0.status == .ready })
+    }
     @Test func videoContainerSettingsWaitForAirufyAndPreserveCompletedFiles() async throws {
         let c = try Context(); defer { c.cleanup() }
         let video = c.root.appendingPathComponent("format.mov")
@@ -121,7 +163,7 @@ input.markAsFinished()
                                         select: { _ in }, selectProfile: c.model.setDefaultProfile)
             state.resizeModel = c.model
             let host = NSHostingView(rootView: FormatMenuContent(state: state, dismiss: {}))
-            host.frame = NSRect(x: 0, y: 0, width: 293, height: 230)
+            host.frame = NSRect(x: 0, y: 0, width: FormatMenuContent.videoPanelWidth, height: 230)
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host
             defer { window.close() }

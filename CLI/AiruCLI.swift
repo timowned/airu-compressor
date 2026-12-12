@@ -17,8 +17,9 @@ private struct Arguments {
     var requestID: String?
     var help = false
     private var alignment: CropAlignment = .center
-    private var resizeWidth: Int?
-    private var resizeHeight: Int?
+    var videoScale: Double? { if case .scale(let value) = options.resize { return value }; return nil }
+    fileprivate var resizeWidth: Int?
+    fileprivate var resizeHeight: Int?
     private var suppliedOptions: Set<String> = []
     init(_ args: [String]) throws {
         command = args.first ?? "help"
@@ -192,7 +193,7 @@ private actor Output {
             airu batch FILE... [--destination DIR] [--concurrency 2] [OPTIONS]
             airu export --key SHA256 [--cache DIR] [--destination DIR]
             airu video-analyze FILE
-            airu video-prepare FILE [--mode airy|superlight] [--container mp4|mkv|webm] [--fps 1...120]
+            airu video-prepare FILE [--mode airy|superlight] [--container mp4|mkv|webm] [--fps 1...120] [--scale PERCENT | --width PIXELS --height PIXELS]
             airu video-export --key SHA256 [--destination DIR]
             airu doctor --tools DIR
             UPSCALE: --upscale 2|4 (offline Real-ESRGAN x4plus; exclusive with resize)
@@ -223,7 +224,7 @@ private actor Output {
                 let url = try await engine.export(key, to: args.destination ?? ExportManager.defaultDirectory)
                 await output.send(Event(type: "exported", destinationURL: url)); return 0
             }
-            let result = try await engine.prepare(args.files[0], options: VideoOptions(profile: args.options.pngMode == .airy ? .airy : .superlight, fps: args.fps, container: args.videoContainer)) { progress in
+            let result = try await engine.prepare(args.files[0], options: VideoOptions(profile: args.options.pngMode == .airy ? .airy : .superlight, fps: args.fps, container: args.videoContainer, width: args.resizeWidth, height: args.resizeHeight, scale: args.videoScale)) { progress in
                 if !args.json { await output.send(Event(type: "progress", progress: progress)) }
             }
             await output.send(Event(type: "ready", videoResult: result)); return 0

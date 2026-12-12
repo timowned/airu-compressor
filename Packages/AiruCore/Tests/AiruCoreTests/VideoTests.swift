@@ -145,6 +145,57 @@ input.markAsFinished()
         }
         #expect(keys.count == 6)
     }
+    @Test func resolutionEncodingCacheAndValidation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("resolution.mov")
+        try await fixture(source)
+        let engine = VideoCompressionEngine(directory: project.appendingPathComponent("Resources/HandBrake"), cache: root)
+        var keys = Set<String>()
+        for (width, height) in [(160, 90), (128, 128), (90, 160), (320, 180)] {
+            let result = try await engine.prepare(source, options: .init(width: width, height: height))
+            let output = try await VideoInfo.analyze(result.cachedFileURL)
+            #expect(output.width == width && output.height == height)
+            #expect(output.audioTracks == 1 && abs(output.duration - 2) < 0.1)
+            #expect(!result.keptOriginal)
+            #expect(try await engine.require(result.cacheKey).outputSHA256 == result.outputSHA256)
+            keys.insert(result.cacheKey)
+        }
+        #expect(keys.count == 4)
+        for options in [VideoOptions(width: 0, height: 90), .init(width: 159, height: 90),
+                        .init(width: 160), .init(width: 20000, height: 90)] {
+            #expect(throws: AiruError.self) { try options.validate() }
+        }
+    }
+    @Test func proportionalVideoScalingUsesEachOriginal() async throws {
+        let options = VideoOptions(scale: 50)
+        let landscape = try options.dimensions(width: 1920, height: 1080)
+        let portrait = try options.dimensions(width: 1080, height: 1920)
+        #expect(landscape.width == 960 && landscape.height == 540)
+        #expect(portrait.width == 540 && portrait.height == 960)
+        let rounded = try VideoOptions(scale: 51).dimensions(width: 320, height: 180)
+        #expect(rounded.width == 164 && rounded.height == 92)
+        for percent in [0.0, -1, Double.nan, .infinity, 10001] {
+            #expect(throws: AiruError.self) { try VideoOptions(scale: percent).validate() }
+        }
+        #expect(throws: AiruError.self) { try VideoOptions(width: 160, height: 90, scale: 50).validate() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("scaled.mov")
+        try await fixture(source)
+        let engine = VideoCompressionEngine(directory: project.appendingPathComponent("Resources/HandBrake"), cache: root)
+        var keys = Set<String>()
+        for percent in [50.0, 100, 200] {
+            let result = try await engine.prepare(source, options: .init(scale: percent))
+            let output = try await VideoInfo.analyze(result.cachedFileURL)
+            #expect(output.width == Int(320 * percent / 100) && output.height == Int(180 * percent / 100))
+            #expect(try await engine.require(result.cacheKey).options.scale == percent)
+            keys.insert(result.cacheKey)
+        }
+        #expect(keys.count == 3)
+    }
     @Test func invalidFPSAndCancelledWork() async throws {
         for fps in [0.0, -1, 121, Double.nan, .infinity] {
             #expect(throws: AiruError.self) { try VideoOptions(fps: fps).validate() }

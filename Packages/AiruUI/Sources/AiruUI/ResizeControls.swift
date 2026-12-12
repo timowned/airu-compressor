@@ -38,14 +38,26 @@ struct ResolutionDraft {
 /// Commits on Return or focus loss, allowing intermediate text edits without launching work.
 struct ResizeControls: View {
     let model: CompressionViewModel
+    var video = false
     @Binding var alignmentPresented: Bool
     @State private var scale = "100%"
     @State private var scaleHovered = false
     @State private var resolution = ResolutionDraft(baseWidth: 1, baseHeight: 1)
     @FocusState private var field: Field?
     private enum Field: Hashable { case scale, width, height }
-    private var reference: ImageInfo? {
-        model.jobs.first(where: { $0.status != .completed && $0.info != nil })?.info ?? model.jobs.first?.info
+    private struct Reference: Equatable { let width: Int; let height: Int; let sourceURL: URL }
+    private var reference: Reference? {
+        if video {
+            let jobs = model.operationJobs.filter { $0.isVideo }.sorted { $0.importOrder < $1.importOrder }
+            guard let info = (jobs.first(where: { $0.status != .completed && $0.videoInfo != nil }) ?? jobs.first)?.videoInfo else { return nil }
+            return Reference(width: info.width, height: info.height, sourceURL: info.sourceURL)
+        }
+        guard let info = model.jobs.first(where: { $0.status != .completed && $0.info != nil })?.info ?? model.jobs.first?.info else { return nil }
+        return Reference(width: info.width, height: info.height, sourceURL: info.sourceURL)
+    }
+    private var resize: ResizeOptions? { video ? model.videoResize : model.defaultResize }
+    private func setResize(_ value: ResizeOptions?) {
+        if video { model.setVideoResize(value) } else { model.setDefaultResize(value) }
     }
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
@@ -90,28 +102,30 @@ struct ResizeControls: View {
                 }.multilineTextAlignment(.center).frame(width: 124, height: 39)
                     .background(Color(white: 24/255), in: RoundedRectangle(cornerRadius: 8))
             }
-            Button {
-                if let field { commit(field) }
-                field = nil
-                alignmentPresented.toggle()
-            } label: {
-                CropAlignmentIcon(alignment: model.defaultResize?.alignment ?? .center,
-                                  enabled: model.defaultResize?.isCustomResolution == true)
-                    .frame(width: 39, height: 39)
-                    .background(Color(white: 24/255), in: RoundedRectangle(cornerRadius: 8))
+            if !video {
+                Button {
+                    if let field { commit(field) }
+                    field = nil
+                    alignmentPresented.toggle()
+                } label: {
+                    CropAlignmentIcon(alignment: resize?.alignment ?? .center,
+                                      enabled: resize?.isCustomResolution == true)
+                        .frame(width: 39, height: 39)
+                        .background(Color(white: 24/255), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .disabled(resize?.isCustomResolution != true)
+                .padding(.top, 21)
+                .help("Crop alignment")
+                .accessibilityLabel("Crop alignment")
+                .accessibilityValue(resize?.alignment.label ?? "Center")
             }
-            .buttonStyle(.plain)
-            .disabled(model.defaultResize?.isCustomResolution != true)
-            .padding(.top, 21)
-            .help("Crop alignment")
-            .accessibilityLabel("Crop alignment")
-            .accessibilityValue(model.defaultResize?.alignment.label ?? "Center")
         }
         .textFieldStyle(.plain).font(AiruStyle.text(13)).foregroundStyle(.white)
         .disabled(reference == nil)
         .onAppear { sync() }
         .onDisappear { if let field { commit(field) } }
-        .onChange(of: model.defaultResize) { _, value in
+        .onChange(of: resize) { _, value in
             if value?.isCustomResolution != true { alignmentPresented = false }
             sync(preservingDraft: true)
         }
@@ -130,7 +144,7 @@ struct ResizeControls: View {
         }.buttonStyle(ScaleStepperStyle()).accessibilityLabel(delta > 0 ? "Increase scale" : "Decrease scale")
     }
     private func set(_ value: ResizeOptions) {
-        model.setDefaultResize(value == .scale(100) ? nil : value)
+        setResize(value == .scale(100) ? nil : value)
         sync()
     }
     private func commit(_ field: Field) {
@@ -140,28 +154,39 @@ struct ResizeControls: View {
             set(.scale(value))
         case .width, .height:
             do {
-                let dimensions = try resolution.commitDimensions()
-                model.setDefaultResize(.resolution(width: dimensions.width, height: dimensions.height,
-                                                   alignment: model.defaultResize?.alignment ?? .center))
+                var dimensions = try resolution.commitDimensions()
+                if video {
+                    // Codecs need even dimensions; round only the automatic side.
+                    if resolution.width.isEmpty { dimensions.width = evenPixel(dimensions.width) }
+                    if resolution.height.isEmpty { dimensions.height = evenPixel(dimensions.height) }
+                }
+                setResize(.resolution(width: dimensions.width, height: dimensions.height,
+                                                   alignment: resize?.alignment ?? .center))
                 sync(preservingDraft: true)
             } catch { model.alert = AiruError.wrapping(error) }
         }
     }
     private var automaticWidth: String {
-        String((try? resolution.dimensions().width) ?? resolution.baseWidth)
+        let value = (try? resolution.dimensions().width) ?? resolution.baseWidth
+        return String(video ? evenPixel(value) : value)
     }
     private var automaticHeight: String {
-        String((try? resolution.dimensions().height) ?? resolution.baseHeight)
+        let value = (try? resolution.dimensions().height) ?? resolution.baseHeight
+        return String(video ? evenPixel(value) : value)
     }
+    private func evenPixel(_ value: Int) -> Int { max(2, Int((Double(value) / 2).rounded()) * 2) }
     private func sync(preservingDraft: Bool = false) {
         guard let info = reference else { return }
-        let resize = model.defaultResize ?? .scale(100)
-        guard let dimensions = try? resize.dimensions(width: info.width, height: info.height) else { return }
+        let value = resize ?? .scale(100)
+        let target = video
+            ? try? VideoOptions(width: model.videoWidth, height: model.videoHeight, scale: model.videoScale).dimensions(width: info.width, height: info.height)
+            : try? value.dimensions(width: info.width, height: info.height)
+        guard let dimensions = target else { return }
         let draft = try? resolution.dimensions()
         if !preservingDraft || draft?.width != dimensions.width || draft?.height != dimensions.height {
             resolution = ResolutionDraft(baseWidth: dimensions.width, baseHeight: dimensions.height)
         }
-        if let percent = try? resize.percentage(width: info.width, height: info.height) {
+        if let percent = try? value.percentage(width: info.width, height: info.height) {
             scale = String(format: "%g%%", percent)
         } else { scale = "Custom" }
     }

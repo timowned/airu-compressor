@@ -16,8 +16,8 @@ struct CommandContract: Codable, Sendable {
     static let all: [Self] = [
         .init(name: "video-analyze", summary: "Read video metadata without encoding", minimumFiles: 1, maximumFiles: 1,
               options: [], requiredOptions: [], terminalEvents: ["analysis"], writes: []),
-        .init(name: "video-prepare", summary: "HandBrake H.264: Airy Fast; Superlight Very Fast; MP4/MKV H.264, WebM AV1; never exports a larger video; original fallback only without FPS override", minimumFiles: 1, maximumFiles: 1,
-              options: ["--mode", "--fps", "--container"], requiredOptions: [], terminalEvents: ["ready"], writes: ["cache", "temporary workspace"]),
+        .init(name: "video-prepare", summary: "HandBrake H.264: Airy Fast; Superlight Very Fast; MP4/MKV H.264, WebM AV1; never exports a larger video; original fallback only without FPS or resolution override", minimumFiles: 1, maximumFiles: 1,
+              options: ["--mode", "--fps", "--container", "--width", "--height", "--scale"], requiredOptions: [], terminalEvents: ["ready"], writes: ["cache", "temporary workspace"]),
         .init(name: "video-export", summary: "Validate and export cached MP4 without overwriting", minimumFiles: 0, maximumFiles: 0,
               options: ["--key", "--destination"], requiredOptions: ["--key"], terminalEvents: ["exported"], writes: ["destination"]),
         .init(name: "capabilities", summary: "Discover commands without tools or image access", minimumFiles: 0, maximumFiles: 0,

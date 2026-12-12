@@ -171,7 +171,7 @@ public struct CompressionService: Sendable {
     }
     public func prepareVideo(_ source: URL, options: VideoOptions, progress: @escaping ProgressHandler) async throws -> VideoResult {
         let value = EventResult()
-        let args = ["video-prepare", source.path, "--mode", options.profile.rawValue, "--container", options.format.rawValue] + (options.fps.map { ["--fps", String($0)] } ?? []) + cacheArguments + (tools.map { ["--tools", $0.path] } ?? [])
+        let args = ["video-prepare", source.path, "--mode", options.profile.rawValue, "--container", options.format.rawValue] + (options.fps.map { ["--fps", String($0)] } ?? []) + (options.scale.map { ["--scale", String($0)] } ?? []) + (options.width.flatMap { w in options.height.map { ["--width", String(w), "--height", String($0)] } } ?? []) + cacheArguments + (tools.map { ["--tools", $0.path] } ?? [])
         try await bridge.run(args, timeout: 86520) { event in
             await value.consume(event)
             if let update = event.progress { await progress(update) }

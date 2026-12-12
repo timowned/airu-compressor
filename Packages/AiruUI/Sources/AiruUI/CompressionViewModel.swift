@@ -21,6 +21,9 @@ public enum ApplicationMode: String, CaseIterable, Sendable { case compress = "C
     let importedFileSize: Int64?
     public internal(set) var videoInfo: VideoInfo?
     public internal(set) var videoResult: VideoResult?
+    var requestedVideoScale: Double?
+    var requestedVideoWidth: Int?
+    var requestedVideoHeight: Int?
     var requestedFPS: Double?
     var requestedVideoContainer: VideoContainer = .mp4
     var importOrder = 0
@@ -112,6 +115,14 @@ public enum ApplicationMode: String, CaseIterable, Sendable { case compress = "C
     private var sequenceGeneration = UUID()
     private var sequenceJobs: Set<UUID> = []
     public private(set) var videoProfile: CompressionProfile = .airy
+    public private(set) var videoScale: Double?
+    public var videoResize: ResizeOptions? {
+        if let videoScale { return .scale(videoScale) }
+        if let videoWidth, let videoHeight { return .resolution(width: videoWidth, height: videoHeight) }
+        return nil
+    }
+    public private(set) var videoWidth: Int?
+    public private(set) var videoHeight: Int?
     public private(set) var videoFPS: Double?
     public private(set) var videoContainer: VideoContainer = .mp4
     public var settingsAreVideo: Bool { selectedGroup?.isVideo ?? jobs.filter { $0.participatesInQueue }.min(by: { $0.importOrder < $1.importOrder })?.isVideo ?? jobs.max(by: { $0.importOrder < $1.importOrder })?.isVideo ?? false }
@@ -200,6 +211,8 @@ public enum ApplicationMode: String, CaseIterable, Sendable { case compress = "C
             }
             let job = ImageJobViewModel(source: source, format: defaultFormat, profile: defaultProfile)
             job.importOrder = importCounter; importCounter += 1
+            job.requestedVideoScale = videoScale
+            job.requestedVideoWidth = videoWidth; job.requestedVideoHeight = videoHeight
             job.requestedFPS = videoFPS
             job.requestedVideoContainer = videoContainer
             if job.isVideo { job.requestedProfile = videoProfile }
@@ -261,6 +274,8 @@ public enum ApplicationMode: String, CaseIterable, Sendable { case compress = "C
         job.result = nil; job.videoResult = nil; job.videoInfo = nil; job.exportedURL = nil; job.error = nil; job.info = nil
         job.progress = 0; job.compressionRequested = false
         job.requestedFormat = defaultFormat; job.requestedProfile = job.isVideo ? videoProfile : defaultProfile
+        job.requestedVideoScale = videoScale
+        job.requestedVideoWidth = videoWidth; job.requestedVideoHeight = videoHeight
         job.requestedFPS = videoFPS
         job.requestedVideoContainer = videoContainer
         job.followsDefaultFormat = true
@@ -331,6 +346,39 @@ public enum ApplicationMode: String, CaseIterable, Sendable { case compress = "C
             if !job.isBusy { job.status = .ready }
         }
     }
+    public func setVideoResize(_ resize: ResizeOptions?) {
+        guard !isCompressing else { return }
+        guard let resize else { setVideoResolution(width: nil, height: nil); return }
+        switch resize {
+        case .resolution(let width, let height, _): setVideoResolution(width: width, height: height)
+        case .scale(let percent):
+            do {
+                let options = VideoOptions(scale: percent)
+                try options.validate()
+                for job in jobs where job.isVideo && job.status != .completed {
+                    if let info = job.videoInfo { _ = try options.dimensions(for: info) }
+                }
+            } catch { alert = AiruError.wrapping(error); return }
+            videoScale = percent; videoWidth = nil; videoHeight = nil
+            for job in jobs where job.isVideo && job.status != .completed {
+                job.requestedVideoScale = percent; job.requestedVideoWidth = nil; job.requestedVideoHeight = nil
+                job.videoResult = nil; job.exportedURL = nil; job.error = nil
+                if !job.isBusy { job.status = .ready }
+            }
+        }
+    }
+    public func setVideoResolution(width: Int?, height: Int?) {
+        guard !isCompressing else { return }
+        do { try VideoOptions(width: width, height: height).validate() }
+        catch { alert = AiruError.wrapping(error); return }
+        videoScale = nil; videoWidth = width; videoHeight = height
+        for job in jobs where job.isVideo && job.status != .completed {
+            job.requestedVideoScale = nil
+            job.requestedVideoWidth = width; job.requestedVideoHeight = height
+            job.videoResult = nil; job.exportedURL = nil; job.error = nil
+            if !job.isBusy { job.status = .ready }
+        }
+    }
     public func setVideoFPS(_ fps: Double?) {
         guard !isCompressing else { return }
         do { try VideoOptions(fps: fps).validate() } catch { alert = AiruError.wrapping(error); return }
@@ -384,7 +432,7 @@ public enum ApplicationMode: String, CaseIterable, Sendable { case compress = "C
                         guard job.compressionRequested else { job.status = .ready; job.progress = 0; return }
                         job.status = .optimizing
                         let result = try await service.prepareVideo(job.sourceURL,
-                            options: VideoOptions(profile: job.requestedProfile == .airy ? .airy : .superlight, fps: job.requestedFPS, container: job.requestedVideoContainer)) { [weak self, weak job] update in
+                            options: VideoOptions(profile: job.requestedProfile == .airy ? .airy : .superlight, fps: job.requestedFPS, container: job.requestedVideoContainer, width: job.requestedVideoWidth, height: job.requestedVideoHeight, scale: job.requestedVideoScale)) { [weak self, weak job] update in
                             await self?.receive(update, job: job, generation: token)
                         }
                         try Task.checkCancellation()
